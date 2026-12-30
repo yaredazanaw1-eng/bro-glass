@@ -1,0 +1,202 @@
+name: Build Glass Launcher
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/bro/glass app/src/main/res/values
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.bro.glass'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.bro.glass'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="Glass" parent="@android:style/Theme.DeviceDefault.Wallpaper.NoTitleBar"/>
+          </resources>
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
+              </queries>
+              <application android:label="Bro Glass" android:theme="@style/Glass">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:launchMode="singleTask" android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.HOME"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/bro/glass/MainActivity.java <<'EOF'
+          package com.bro.glass;
+
+          import android.app.Activity;
+          import android.content.ComponentName;
+          import android.content.Intent;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.text.Editable;
+          import android.text.TextWatcher;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.*;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              private final List<ResolveInfo> all = new ArrayList<>();
+              private final List<ResolveInfo> shown = new ArrayList<>();
+              private BaseAdapter adapter;
+              private EditText search;
+
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              private GradientDrawable glass() {
+                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                          new int[]{0x55FFFFFF, 0x22FFFFFF});
+                  g.setCornerRadius(dp(24));
+                  g.setStroke(dp(1), 0x66FFFFFF);
+                  return g;
+              }
+
+              private void add(LinearLayout root, View v, int height, float weight) {
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, height, weight);
+                  p.setMargins(0, dp(6), 0, dp(6));
+                  root.addView(v, p);
+              }
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(12), dp(12), dp(12), dp(12));
+                  root.setFitsSystemWindows(true);
+
+                  TextClock clock = new TextClock(this);
+                  clock.setFormat12Hour("h:mm\nEEE, d MMM");
+                  clock.setFormat24Hour("HH:mm\nEEE, d MMM");
+                  clock.setTextSize(30);
+                  clock.setTextColor(Color.WHITE);
+                  clock.setGravity(Gravity.CENTER);
+                  clock.setPadding(0, dp(12), 0, dp(12));
+                  clock.setBackground(glass());
+                  add(root, clock, -2, 0);
+
+                  search = new EditText(this);
+                  search.setHint("Search");
+                  search.setSingleLine(true);
+                  search.setTextColor(Color.WHITE);
+                  search.setHintTextColor(0xCCFFFFFF);
+                  search.setPadding(dp(18), dp(10), dp(18), dp(10));
+                  search.setBackground(glass());
+                  add(root, search, -2, 0);
+
+                  GridView grid = new GridView(this);
+                  grid.setNumColumns(4);
+                  grid.setVerticalSpacing(dp(14));
+                  grid.setPadding(dp(6), dp(14), dp(6), dp(14));
+                  grid.setBackground(glass());
+                  adapter = new BaseAdapter() {
+                      public int getCount() { return shown.size(); }
+                      public Object getItem(int i) { return shown.get(i); }
+                      public long getItemId(int i) { return i; }
+                      public View getView(int i, View old, ViewGroup parent) {
+                          TextView t = old != null ? (TextView) old : new TextView(MainActivity.this);
+                          ResolveInfo r = shown.get(i);
+                          android.graphics.drawable.Drawable icon = r.loadIcon(getPackageManager());
+                          icon.setBounds(0, 0, dp(48), dp(48));
+                          t.setCompoundDrawables(null, icon, null, null);
+                          t.setText(r.loadLabel(getPackageManager()));
+                          t.setTextColor(Color.WHITE);
+                          t.setTextSize(12);
+                          t.setSingleLine(true);
+                          t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                          t.setGravity(Gravity.CENTER);
+                          return t;
+                      }
+                  };
+                  grid.setAdapter(adapter);
+                  grid.setOnItemClickListener((p, v, i, id) -> {
+                      ResolveInfo r = shown.get(i);
+                      Intent in = new Intent(Intent.ACTION_MAIN)
+                              .addCategory(Intent.CATEGORY_LAUNCHER)
+                              .setComponent(new ComponentName(r.activityInfo.packageName, r.activityInfo.name))
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      startActivity(in);
+                  });
+                  add(root, grid, 0, 1);
+
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int c, int d) {}
+                      public void onTextChanged(CharSequence s, int a, int c, int d) { filter(); }
+                      public void afterTextChanged(Editable e) {}
+                  });
+                  setContentView(root);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  all.clear();
+                  all.addAll(getPackageManager().queryIntentActivities(
+                          new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0));
+                  all.sort(Comparator.comparing(r -> r.loadLabel(getPackageManager()).toString().toLowerCase()));
+                  search.setText("");
+                  filter();
+              }
+
+              private void filter() {
+                  String q = search.getText().toString().toLowerCase();
+                  shown.clear();
+                  for (ResolveInfo r : all)
+                      if (r.loadLabel(getPackageManager()).toString().toLowerCase().contains(q)) shown.add(r);
+                  adapter.notifyDataSetChanged();
+              }
+
+              @Override
+              public void onBackPressed() { search.setText(""); }
+          }
+          EOF
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BroGlass-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
