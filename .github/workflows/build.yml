@@ -13,6 +13,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: glass-debug-key
       - name: Create project
         run: |
           mkdir -p app/src/main/java/com/bro/glass app/src/main/res/values
@@ -30,7 +34,7 @@ jobs:
                   applicationId 'com.bro.glass'
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
+                  versionCode ${System.getenv('GITHUB_RUN_NUMBER') ?: 1}
                   versionName '1.0'
               }
           }
@@ -58,140 +62,399 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
                   </activity>
+                  <service android:name=".Badges" android:exported="true" android:label="Bro Glass badges"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService"/>
+                      </intent-filter>
+                  </service>
               </application>
           </manifest>
           EOF
           cat > app/src/main/java/com/bro/glass/MainActivity.java <<'EOF'
           package com.bro.glass;
 
-          import android.app.Activity;
-          import android.content.ComponentName;
-          import android.content.Intent;
+          import android.app.*;
+          import android.content.*;
           import android.content.pm.ResolveInfo;
-          import android.graphics.Color;
-          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.net.Uri;
           import android.os.Bundle;
-          import android.text.Editable;
-          import android.text.TextWatcher;
-          import android.view.Gravity;
-          import android.view.View;
-          import android.view.ViewGroup;
+          import android.os.SystemClock;
+          import android.provider.*;
+          import android.view.*;
           import android.widget.*;
+          import java.io.*;
           import java.util.*;
 
           public class MainActivity extends Activity {
-              private final List<ResolveInfo> all = new ArrayList<>();
-              private final List<ResolveInfo> shown = new ArrayList<>();
-              private BaseAdapter adapter;
-              private EditText search;
+              // one entry = one app "pkg/cls", or a folder "pkg/cls|pkg/cls"
+              private final List<String> items = new ArrayList<>();
+              private final Map<String, ResolveInfo> apps = new LinkedHashMap<>();
+              private HorizontalScrollView scroller;
+              private LinearLayout pages, dock;
+              private ImageView wall;
+              private long lastFlip;
 
               private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
-
-              private GradientDrawable glass() {
-                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                          new int[]{0x55FFFFFF, 0x22FFFFFF});
-                  g.setCornerRadius(dp(24));
-                  g.setStroke(dp(1), 0x66FFFFFF);
+              private GradientDrawable round(int color, int radius) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(dp(radius));
+                  g.setStroke(dp(1), 0x99FFFFFF);
                   return g;
               }
-
-              private void add(LinearLayout root, View v, int height, float weight) {
-                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, height, weight);
-                  p.setMargins(0, dp(6), 0, dp(6));
-                  root.addView(v, p);
+              private String label(String k) { return apps.get(k).loadLabel(getPackageManager()).toString(); }
+              private File wallFile() { return new File(getFilesDir(), "wall.jpg"); }
+              private void save() {
+                  getPreferences(0).edit().putString("items", String.join("\n", items)).apply();
               }
 
               @Override
               protected void onCreate(Bundle b) {
                   super.onCreate(b);
+                  FrameLayout frame = new FrameLayout(this);
+                  wall = new ImageView(this);
+                  wall.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                  frame.addView(wall);
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(dp(12), dp(12), dp(12), dp(12));
                   root.setFitsSystemWindows(true);
-
-                  TextClock clock = new TextClock(this);
-                  clock.setFormat12Hour("h:mm\nEEE, d MMM");
-                  clock.setFormat24Hour("HH:mm\nEEE, d MMM");
-                  clock.setTextSize(30);
-                  clock.setTextColor(Color.WHITE);
-                  clock.setGravity(Gravity.CENTER);
-                  clock.setPadding(0, dp(12), 0, dp(12));
-                  clock.setBackground(glass());
-                  add(root, clock, -2, 0);
-
-                  search = new EditText(this);
-                  search.setHint("Search");
-                  search.setSingleLine(true);
-                  search.setTextColor(Color.WHITE);
-                  search.setHintTextColor(0xCCFFFFFF);
-                  search.setPadding(dp(18), dp(10), dp(18), dp(10));
-                  search.setBackground(glass());
-                  add(root, search, -2, 0);
-
-                  GridView grid = new GridView(this);
-                  grid.setNumColumns(4);
-                  grid.setVerticalSpacing(dp(14));
-                  grid.setPadding(dp(6), dp(14), dp(6), dp(14));
-                  grid.setBackground(glass());
-                  adapter = new BaseAdapter() {
-                      public int getCount() { return shown.size(); }
-                      public Object getItem(int i) { return shown.get(i); }
-                      public long getItemId(int i) { return i; }
-                      public View getView(int i, View old, ViewGroup parent) {
-                          TextView t = old != null ? (TextView) old : new TextView(MainActivity.this);
-                          ResolveInfo r = shown.get(i);
-                          android.graphics.drawable.Drawable icon = r.loadIcon(getPackageManager());
-                          icon.setBounds(0, 0, dp(48), dp(48));
-                          t.setCompoundDrawables(null, icon, null, null);
-                          t.setText(r.loadLabel(getPackageManager()));
-                          t.setTextColor(Color.WHITE);
-                          t.setTextSize(12);
-                          t.setSingleLine(true);
-                          t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                          t.setGravity(Gravity.CENTER);
-                          return t;
+                  frame.addView(root);
+                  scroller = new HorizontalScrollView(this) {
+                      @Override
+                      public boolean onTouchEvent(MotionEvent e) {
+                          boolean done = super.onTouchEvent(e);
+                          if (e.getAction() == MotionEvent.ACTION_UP && getWidth() > 0) {
+                              int page = Math.round(getScrollX() / (float) getWidth());
+                              post(() -> smoothScrollTo(page * getWidth(), 0));
+                          }
+                          return done;
                       }
                   };
-                  grid.setAdapter(adapter);
-                  grid.setOnItemClickListener((p, v, i, id) -> {
-                      ResolveInfo r = shown.get(i);
-                      Intent in = new Intent(Intent.ACTION_MAIN)
-                              .addCategory(Intent.CATEGORY_LAUNCHER)
-                              .setComponent(new ComponentName(r.activityInfo.packageName, r.activityInfo.name))
-                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                      startActivity(in);
-                  });
-                  add(root, grid, 0, 1);
+                  scroller.setHorizontalScrollBarEnabled(false);
+                  pages = new LinearLayout(this);
+                  scroller.addView(pages);
+                  root.addView(scroller, new LinearLayout.LayoutParams(-1, 0, 1));
 
-                  search.addTextChangedListener(new TextWatcher() {
-                      public void beforeTextChanged(CharSequence s, int a, int c, int d) {}
-                      public void onTextChanged(CharSequence s, int a, int c, int d) { filter(); }
-                      public void afterTextChanged(Editable e) {}
+                  TextView search = new TextView(this);
+                  search.setText("\uD83D\uDD0D Search");
+                  search.setTextColor(Color.WHITE);
+                  search.setPadding(dp(18), dp(6), dp(18), dp(6));
+                  search.setBackground(round(0x44FFFFFF, 20));
+                  search.setOnClickListener(v -> showSearch());
+                  search.setOnLongClickListener(v -> { settings(); return true; });
+                  LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-2, -2);
+                  sp.gravity = Gravity.CENTER_HORIZONTAL;
+                  sp.setMargins(0, dp(8), 0, dp(10));
+                  root.addView(search, sp);
+
+                  dock = new LinearLayout(this);
+                  dock.setGravity(Gravity.CENTER);
+                  dock.setOutlineProvider(new ViewOutlineProvider() {
+                      public void getOutline(View v, Outline o) {
+                          o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(34));
+                      }
                   });
-                  setContentView(root);
+                  dock.setClipToOutline(true);
+                  dock.setForeground(round(0x22FFFFFF, 34));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(92));
+                  lp.setMargins(dp(20), 0, dp(20), dp(10));
+                  root.addView(dock, lp);
+                  setContentView(frame);
               }
 
               @Override
               protected void onResume() {
                   super.onResume();
-                  all.clear();
-                  all.addAll(getPackageManager().queryIntentActivities(
-                          new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0));
-                  all.sort(Comparator.comparing(r -> r.loadLabel(getPackageManager()).toString().toLowerCase()));
-                  search.setText("");
-                  filter();
-              }
+                  apps.clear();
+                  List<ResolveInfo> found = getPackageManager().queryIntentActivities(
+                          new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+                  found.sort(Comparator.comparing(r -> r.loadLabel(getPackageManager()).toString().toLowerCase()));
+                  for (ResolveInfo r : found)
+                      if (!r.activityInfo.packageName.equals(getPackageName()))
+                          apps.put(r.activityInfo.packageName + "/" + r.activityInfo.name, r);
 
-              private void filter() {
-                  String q = search.getText().toString().toLowerCase();
-                  shown.clear();
-                  for (ResolveInfo r : all)
-                      if (r.loadLabel(getPackageManager()).toString().toLowerCase().contains(q)) shown.add(r);
-                  adapter.notifyDataSetChanged();
+                  items.clear();
+                  Set<String> used = new HashSet<>();
+                  for (String entry : getPreferences(0).getString("items", "").split("\n")) {
+                      List<String> keep = new ArrayList<>();
+                      for (String k : entry.split("\\|"))
+                          if (apps.containsKey(k) && used.add(k)) keep.add(k);
+                      if (!keep.isEmpty()) items.add(String.join("|", keep));
+                  }
+                  for (String k : apps.keySet()) if (!used.contains(k)) items.add(k);
+                  Badges.changed = () -> runOnUiThread(this::draw);
+                  scroller.post(this::draw);
               }
 
               @Override
-              public void onBackPressed() { search.setText(""); }
+              protected void onPause() {
+                  super.onPause();
+                  Badges.changed = null;
+              }
+
+              private View icon(String entry, int size) {
+                  FrameLayout box = new FrameLayout(this);
+                  String[] keys = entry.split("\\|");
+                  int count = 0;
+                  for (String k : keys) count += Badges.count(apps.get(k).activityInfo.packageName);
+                  View face;
+                  if (keys.length == 1) {
+                      ImageView v = new ImageView(this);
+                      v.setImageDrawable(apps.get(entry).loadIcon(getPackageManager()));
+                      v.setPadding(dp(5), dp(5), dp(5), dp(5));
+                      v.setBackground(round(0xE6E4E4E4, 15));
+                      face = v;
+                  } else {
+                      GridLayout g = new GridLayout(this);
+                      g.setColumnCount(3);
+                      g.setPadding(dp(5), dp(5), dp(5), dp(5));
+                      g.setBackground(round(0x66FFFFFF, 15));
+                      for (int i = 0; i < Math.min(9, keys.length); i++) {
+                          ImageView m = new ImageView(this);
+                          m.setImageDrawable(apps.get(keys[i]).loadIcon(getPackageManager()));
+                          g.addView(m, new ViewGroup.LayoutParams((size - dp(10)) / 3, (size - dp(10)) / 3));
+                      }
+                      face = g;
+                  }
+                  face.setClipToOutline(true);
+                  box.addView(face, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+                  if (count > 0) {
+                      TextView t = new TextView(this);
+                      t.setText(String.valueOf(count));
+                      t.setTextColor(Color.WHITE);
+                      t.setTextSize(11);
+                      t.setGravity(Gravity.CENTER);
+                      t.setMinWidth(dp(20));
+                      t.setPadding(dp(4), 0, dp(4), 0);
+                      t.setBackground(round(0xFFFF3B30, 10));
+                      FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, dp(20), Gravity.CENTER);
+                      box.addView(t, p);
+                      t.setTranslationX(size / 2f - dp(6));
+                      t.setTranslationY(-size / 2f + dp(6));
+                  }
+                  return box;
+              }
+
+              private void launch(String k, View from) {
+                  ResolveInfo r = apps.get(k);
+                  Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                          .setComponent(new ComponentName(r.activityInfo.packageName, r.activityInfo.name))
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  Bundle anim = from == null ? null : ActivityOptions
+                          .makeScaleUpAnimation(from, 0, 0, from.getWidth(), from.getHeight()).toBundle();
+                  try { startActivity(i, anim); }
+                  catch (Exception e) { toast("Can't open"); }
+              }
+              private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+              private void draw() {
+                  int w = scroller.getWidth(), h = scroller.getHeight();
+                  if (w == 0) return;
+                  int x = scroller.getScrollX();
+                  int size = Math.min(dp(58), Math.min(w / 4, h / 6) - dp(10));
+                  pages.removeAllViews();
+                  GridLayout grid = null;
+                  for (int i = 0; i < items.size(); i++) {
+                      if (i % 24 == 0) {
+                          grid = new GridLayout(this);
+                          grid.setColumnCount(4);
+                          pages.addView(grid, new LinearLayout.LayoutParams(w, h));
+                      }
+                      String entry = items.get(i);
+                      View cell = icon(entry, size);
+                      cell.setTag(entry);
+                      cell.setOnClickListener(v -> v.animate().scaleX(.85f).scaleY(.85f).setDuration(80)
+                              .withEndAction(() -> {
+                                  v.setScaleX(1);
+                                  v.setScaleY(1);
+                                  if (entry.contains("|")) folder(entry); else launch(entry, v);
+                              }));
+                      cell.setOnLongClickListener(v ->
+                              v.startDragAndDrop(null, new View.DragShadowBuilder(v), entry, 0));
+                      cell.setOnDragListener(this::onDrag);
+                      grid.addView(cell, new ViewGroup.LayoutParams(w / 4, h / 6));
+                  }
+                  scroller.post(() -> scroller.scrollTo(x, 0));
+                  drawDock();
+              }
+
+              private boolean onDrag(View v, DragEvent e) {
+                  if (e.getAction() == DragEvent.ACTION_DRAG_LOCATION) {
+                      int[] at = new int[2];
+                      v.getLocationOnScreen(at);
+                      float sx = at[0] + e.getX();
+                      int w = scroller.getWidth();
+                      long now = SystemClock.uptimeMillis();
+                      if ((sx < dp(28) || sx > w - dp(28)) && now - lastFlip > 800) {
+                          lastFlip = now;
+                          int page = Math.round(scroller.getScrollX() / (float) w) + (sx < dp(28) ? -1 : 1);
+                          scroller.smoothScrollTo(page * w, 0);
+                      }
+                  } else if (e.getAction() == DragEvent.ACTION_DROP) {
+                      String from = (String) e.getLocalState(), to = (String) v.getTag();
+                      if (from.equals(to)) {
+                          if (!from.contains("|")) open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                  Uri.parse("package:" + apps.get(from).activityInfo.packageName)));
+                          return true;
+                      }
+                      int old = items.indexOf(from), target = items.indexOf(to);
+                      if (old < 0 || target < 0) return false;
+                      float dx = Math.abs(e.getX() - v.getWidth() / 2f);
+                      if (dx < v.getWidth() / 4f && !from.contains("|")) {
+                          items.set(target, to + "|" + from);
+                          items.remove(old);
+                      } else {
+                          items.remove(old);
+                          items.add(target, from);
+                      }
+                      save();
+                      v.post(this::draw);
+                  }
+                  return true;
+              }
+
+              private void folder(String entry) {
+                  GridLayout g = new GridLayout(this);
+                  g.setColumnCount(3);
+                  g.setPadding(dp(12), dp(12), dp(12), dp(12));
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(g);
+                  AlertDialog d = new AlertDialog.Builder(this)
+                          .setTitle("Folder (hold an app to remove)").setView(sv).create();
+                  for (String k : entry.split("\\|")) {
+                      View cell = icon(k, dp(56));
+                      cell.setOnClickListener(v -> { d.dismiss(); launch(k, null); });
+                      cell.setOnLongClickListener(v -> {
+                          List<String> left = new ArrayList<>(Arrays.asList(entry.split("\\|")));
+                          left.remove(k);
+                          items.set(items.indexOf(entry), String.join("|", left));
+                          items.add(k);
+                          save();
+                          d.dismiss();
+                          draw();
+                          return true;
+                      });
+                      g.addView(cell, new ViewGroup.LayoutParams(dp(84), dp(84)));
+                  }
+                  d.show();
+                  sv.setScaleX(.6f);
+                  sv.setScaleY(.6f);
+                  sv.animate().scaleX(1).scaleY(1).setDuration(180);
+              }
+
+              private void open(Intent i) {
+                  try { startActivity(i); } catch (Exception e) { toast("Can't open"); }
+              }
+
+              private void drawDock() {
+                  dock.removeAllViews();
+                  Intent[] wanted = { new Intent(Intent.ACTION_DIAL),
+                          new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")),
+                          new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA) };
+                  for (Intent in : wanted) {
+                      ResolveInfo r = getPackageManager().resolveActivity(in, 0);
+                      String key = null;
+                      for (String k : apps.keySet())
+                          if (r != null && k.startsWith(r.activityInfo.packageName + "/")) { key = k; break; }
+                      if (key == null) continue;
+                      View v = icon(key, dp(60));
+                      v.setOnClickListener(x -> open(in));
+                      dock.addView(v, new LinearLayout.LayoutParams(dp(94), -1));
+                  }
+                  blur();
+              }
+
+              // cheap fake blur: shrink the chosen photo, then stretch the part behind the dock
+              private void blur() {
+                  Bitmap src = BitmapFactory.decodeFile(wallFile().getPath());
+                  dock.setBackgroundColor(0x44FFFFFF);
+                  View frame = (View) wall.getParent();
+                  if (src == null || dock.getWidth() == 0 || frame.getWidth() == 0) return;
+                  wall.setImageBitmap(src);
+                  int sw = frame.getWidth() / 16, sh = frame.getHeight() / 16;
+                  Bitmap small = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
+                  float s = Math.max(sw / (float) src.getWidth(), sh / (float) src.getHeight());
+                  Matrix m = new Matrix();
+                  m.setScale(s, s);
+                  m.postTranslate((sw - src.getWidth() * s) / 2, (sh - src.getHeight() * s) / 2);
+                  new Canvas(small).drawBitmap(src, m, new Paint(Paint.FILTER_BITMAP_FLAG));
+                  int[] at = new int[2];
+                  dock.getLocationInWindow(at);
+                  int x = Math.max(0, Math.min(at[0] / 16, sw - 1)), y = Math.max(0, Math.min(at[1] / 16, sh - 1));
+                  Bitmap part = Bitmap.createBitmap(small, x, y,
+                          Math.max(1, Math.min(dock.getWidth() / 16, sw - x)),
+                          Math.max(1, Math.min(dock.getHeight() / 16, sh - y)));
+                  dock.setBackground(new BitmapDrawable(getResources(), part));
+              }
+
+              private void settings() {
+                  new AlertDialog.Builder(this).setItems(
+                          new String[]{"Choose wallpaper (for blur)", "Allow badges"}, (d, i) -> {
+                      if (i == 0) startActivityForResult(
+                              new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 1);
+                      else open(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                  }).show();
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (req != 1 || data == null || data.getData() == null) return;
+                  try (InputStream in = getContentResolver().openInputStream(data.getData());
+                       OutputStream out = new FileOutputStream(wallFile())) {
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      o.inSampleSize = 2;
+                      BitmapFactory.decodeStream(in, null, o).compress(Bitmap.CompressFormat.JPEG, 90, out);
+                  } catch (Exception e) { toast("Photo failed"); }
+              }
+
+              private void showSearch() {
+                  List<String> keys = new ArrayList<>(apps.keySet());
+                  String[] names = new String[keys.size()];
+                  for (int i = 0; i < names.length; i++) names[i] = label(keys.get(i));
+                  AutoCompleteTextView input = new AutoCompleteTextView(this);
+                  input.setHint("Search");
+                  input.setSingleLine(true);
+                  input.setThreshold(1);
+                  input.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, names));
+                  AlertDialog d = new AlertDialog.Builder(this).setView(input).create();
+                  input.setOnItemClickListener((p, v, i, id) -> {
+                      String picked = (String) p.getItemAtPosition(i);
+                      for (String k : keys) if (label(k).equals(picked)) { d.dismiss(); launch(k, null); return; }
+                  });
+                  d.show();
+              }
+
+              @Override
+              public void onBackPressed() { scroller.smoothScrollTo(0, 0); }
+          }
+          EOF
+          cat > app/src/main/java/com/bro/glass/Badges.java <<'EOF'
+          package com.bro.glass;
+
+          import android.service.notification.*;
+
+          public class Badges extends NotificationListenerService {
+              static Badges live;
+              static Runnable changed;
+
+              static int count(String pkg) {
+                  int n = 0;
+                  try {
+                      if (live != null)
+                          for (StatusBarNotification s : live.getActiveNotifications())
+                              if (s.getPackageName().equals(pkg) && s.isClearable()
+                                      && (s.getNotification().flags & android.app.Notification.FLAG_GROUP_SUMMARY) == 0) n++;
+                  } catch (Exception e) { return 0; }
+                  return n;
+              }
+              private void ping() { if (changed != null) changed.run(); }
+              @Override public void onListenerConnected() { live = this; ping(); }
+              @Override public void onListenerDisconnected() { live = null; }
+              @Override public void onNotificationPosted(StatusBarNotification s) { ping(); }
+              @Override public void onNotificationRemoved(StatusBarNotification s) { ping(); }
           }
           EOF
       - name: Build APK
