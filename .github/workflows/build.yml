@@ -96,6 +96,8 @@ jobs:
               private LinearLayout pages, dock;
               private ImageView wall;
               private long lastFlip;
+              private View overlay;
+              private boolean intro;
 
               private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
               private GradientDrawable round(int color, int radius) {
@@ -123,15 +125,27 @@ jobs:
                   root.setFitsSystemWindows(true);
                   frame.addView(root);
                   scroller = new HorizontalScrollView(this) {
+                      private float startX;
+                      private int startPage;
+
                       @Override
-                      public boolean onTouchEvent(MotionEvent e) {
-                          boolean done = super.onTouchEvent(e);
-                          if (e.getAction() == MotionEvent.ACTION_UP && getWidth() > 0) {
-                              int page = Math.round(getScrollX() / (float) getWidth());
-                              post(() -> smoothScrollTo(page * getWidth(), 0));
+                      public boolean dispatchTouchEvent(MotionEvent e) {
+                          if (e.getAction() == MotionEvent.ACTION_DOWN && getWidth() > 0) {
+                              startX = e.getRawX();
+                              startPage = Math.round(getScrollX() / (float) getWidth());
+                          }
+                          boolean done = super.dispatchTouchEvent(e);
+                          int a = e.getAction();
+                          if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                              float dx = e.getRawX() - startX;
+                              int page = startPage + (dx < -dp(40) ? 1 : dx > dp(40) ? -1 : 0);
+                              post(() -> smoothScrollTo(Math.max(0, page) * getWidth(), 0));
                           }
                           return done;
                       }
+
+                      @Override
+                      public void fling(int velocity) { }
                   };
                   scroller.setHorizontalScrollBarEnabled(false);
                   pages = new LinearLayout(this);
@@ -186,12 +200,14 @@ jobs:
                   }
                   for (String k : apps.keySet()) if (!used.contains(k)) items.add(k);
                   Badges.changed = () -> runOnUiThread(this::draw);
+                  intro = true;
                   scroller.post(this::draw);
               }
 
               @Override
               protected void onPause() {
                   super.onPause();
+                  closeFolder();
                   Badges.changed = null;
               }
 
@@ -204,8 +220,7 @@ jobs:
                   if (keys.length == 1) {
                       ImageView v = new ImageView(this);
                       v.setImageDrawable(apps.get(entry).loadIcon(getPackageManager()));
-                      v.setPadding(dp(5), dp(5), dp(5), dp(5));
-                      v.setBackground(round(0xE6E4E4E4, 15));
+                      v.setScaleType(ImageView.ScaleType.FIT_CENTER);
                       face = v;
                   } else {
                       GridLayout g = new GridLayout(this);
@@ -254,7 +269,7 @@ jobs:
                   int w = scroller.getWidth(), h = scroller.getHeight();
                   if (w == 0) return;
                   int x = scroller.getScrollX();
-                  int size = Math.min(dp(58), Math.min(w / 4, h / 6) - dp(10));
+                  int size = Math.min(dp(70), Math.min(w / 4, h / 6) - dp(10));
                   pages.removeAllViews();
                   GridLayout grid = null;
                   for (int i = 0; i < items.size(); i++) {
@@ -266,11 +281,11 @@ jobs:
                       String entry = items.get(i);
                       View cell = icon(entry, size);
                       cell.setTag(entry);
-                      cell.setOnClickListener(v -> v.animate().scaleX(.85f).scaleY(.85f).setDuration(80)
+                      cell.setOnClickListener(v -> v.animate().setStartDelay(0).scaleX(.85f).scaleY(.85f).setDuration(80)
                               .withEndAction(() -> {
                                   v.setScaleX(1);
                                   v.setScaleY(1);
-                                  if (entry.contains("|")) folder(entry); else launch(entry, v);
+                                  if (entry.contains("|")) folder(entry, v); else launch(entry, v);
                               }));
                       cell.setOnLongClickListener(v ->
                               v.startDragAndDrop(null, new View.DragShadowBuilder(v), entry, 0));
@@ -279,6 +294,7 @@ jobs:
                   }
                   scroller.post(() -> scroller.scrollTo(x, 0));
                   drawDock();
+                  if (intro) { intro = false; rise(); }
               }
 
               private boolean onDrag(View v, DragEvent e) {
@@ -316,33 +332,95 @@ jobs:
                   return true;
               }
 
-              private void folder(String entry) {
+              private void folder(String entry, View from) {
+                  closeFolder();
+                  FrameLayout frame = (FrameLayout) wall.getParent();
+                  FrameLayout shade = new FrameLayout(this);
+                  shade.setBackgroundColor(0x88000000);
+                  shade.setOnClickListener(v -> closeFolder());
+
+                  LinearLayout panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setGravity(Gravity.CENTER_HORIZONTAL);
+                  panel.setPadding(dp(14), dp(10), dp(14), dp(14));
+                  panel.setBackground(round(0x55FFFFFF, 30));
+                  panel.setClickable(true);
+
+                  String[] keys = entry.split("\\|");
+                  String nameKey = "name_" + keys[0];
+                  EditText name = new EditText(this);
+                  name.setText(getPreferences(0).getString(nameKey, "Folder"));
+                  name.setTextColor(Color.WHITE);
+                  name.setGravity(Gravity.CENTER);
+                  name.setSingleLine(true);
+                  name.setBackground(null);
+                  name.setFocusableInTouchMode(true);
+                  name.addTextChangedListener(new android.text.TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                      public void onTextChanged(CharSequence s, int a, int b, int c) {
+                          getPreferences(0).edit().putString(nameKey, s.toString()).apply();
+                      }
+                      public void afterTextChanged(android.text.Editable e) {}
+                  });
+                  panel.addView(name, new LinearLayout.LayoutParams(-1, -2));
+
                   GridLayout g = new GridLayout(this);
                   g.setColumnCount(3);
-                  g.setPadding(dp(12), dp(12), dp(12), dp(12));
-                  ScrollView sv = new ScrollView(this);
-                  sv.addView(g);
-                  AlertDialog d = new AlertDialog.Builder(this)
-                          .setTitle("Folder (hold an app to remove)").setView(sv).create();
-                  for (String k : entry.split("\\|")) {
-                      View cell = icon(k, dp(56));
-                      cell.setOnClickListener(v -> { d.dismiss(); launch(k, null); });
+                  for (String k : keys) {
+                      View cell = icon(k, dp(64));
+                      cell.setOnClickListener(v -> { launch(k, v); closeFolder(); });
                       cell.setOnLongClickListener(v -> {
-                          List<String> left = new ArrayList<>(Arrays.asList(entry.split("\\|")));
+                          List<String> left = new ArrayList<>(Arrays.asList(keys));
                           left.remove(k);
                           items.set(items.indexOf(entry), String.join("|", left));
                           items.add(k);
                           save();
-                          d.dismiss();
+                          closeFolder();
                           draw();
                           return true;
                       });
-                      g.addView(cell, new ViewGroup.LayoutParams(dp(84), dp(84)));
+                      g.addView(cell, new ViewGroup.LayoutParams(dp(92), dp(92)));
                   }
-                  d.show();
-                  sv.setScaleX(.6f);
-                  sv.setScaleY(.6f);
-                  sv.animate().scaleX(1).scaleY(1).setDuration(180);
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(g);
+                  panel.addView(sv, new LinearLayout.LayoutParams(-2,
+                          keys.length > 9 ? dp(280) : -2));
+                  shade.addView(panel, new FrameLayout.LayoutParams(dp(306), -2, Gravity.CENTER));
+                  frame.addView(shade);
+                  overlay = shade;
+
+                  int[] at = new int[2];
+                  from.getLocationOnScreen(at);
+                  float dx = at[0] + from.getWidth() / 2f - frame.getWidth() / 2f;
+                  float dy = at[1] + from.getHeight() / 2f - frame.getHeight() / 2f;
+                  shade.setAlpha(0);
+                  shade.animate().alpha(1).setDuration(220);
+                  panel.setScaleX(.2f);
+                  panel.setScaleY(.2f);
+                  panel.setTranslationX(dx);
+                  panel.setTranslationY(dy);
+                  panel.animate().scaleX(1).scaleY(1).translationX(0).translationY(0).setDuration(280)
+                          .setInterpolator(new android.view.animation.OvershootInterpolator(.8f));
+              }
+
+              private void closeFolder() {
+                  if (overlay == null) return;
+                  View gone = overlay;
+                  overlay = null;
+                  gone.animate().alpha(0).setDuration(160)
+                          .withEndAction(() -> ((ViewGroup) gone.getParent()).removeView(gone));
+              }
+
+              private void rise() {
+                  for (int p = 0; p < pages.getChildCount(); p++) {
+                      ViewGroup grid = (ViewGroup) pages.getChildAt(p);
+                      for (int i = 0; i < grid.getChildCount(); i++) {
+                          View c = grid.getChildAt(i);
+                          c.setAlpha(0);
+                          c.setTranslationY(dp(40));
+                          c.animate().alpha(1).translationY(0).setStartDelay((i / 4) * 40).setDuration(260);
+                      }
+                  }
               }
 
               private void open(Intent i) {
@@ -360,7 +438,7 @@ jobs:
                       for (String k : apps.keySet())
                           if (r != null && k.startsWith(r.activityInfo.packageName + "/")) { key = k; break; }
                       if (key == null) continue;
-                      View v = icon(key, dp(60));
+                      View v = icon(key, dp(72));
                       v.setOnClickListener(x -> open(in));
                       dock.addView(v, new LinearLayout.LayoutParams(dp(94), -1));
                   }
@@ -428,7 +506,9 @@ jobs:
               }
 
               @Override
-              public void onBackPressed() { scroller.smoothScrollTo(0, 0); }
+              public void onBackPressed() {
+                  if (overlay != null) closeFolder(); else scroller.smoothScrollTo(0, 0);
+              }
           }
           EOF
           cat > app/src/main/java/com/bro/glass/Badges.java <<'EOF'
